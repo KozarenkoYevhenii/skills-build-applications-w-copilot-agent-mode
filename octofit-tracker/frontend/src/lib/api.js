@@ -1,12 +1,40 @@
-const codespaceName = import.meta.env.VITE_CODESPACE_NAME;
+const configuredCodespaceName = import.meta.env.VITE_CODESPACE_NAME;
 
-export const API_BASE_URL = codespaceName
-  ? `https://${codespaceName}-8000.app.github.dev/api`
-  : 'http://localhost:8000/api';
+function getCodespaceNameFromHostname() {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+
+  const { hostname } = window.location;
+  const match = hostname.match(/^(.*)-5173\.app\.github\.dev$/);
+  return match?.[1] ?? '';
+}
+
+const inferredCodespaceName = getCodespaceNameFromHostname();
+const resolvedCodespaceName = configuredCodespaceName || inferredCodespaceName;
+
+const codespaceApiBase = resolvedCodespaceName
+  ? `https://${resolvedCodespaceName}-8000.app.github.dev/api`
+  : '';
+
+const localhostApiBase = 'http://localhost:8000/api';
+const relativeApiBase = '/api';
+
+export const API_BASE_URL = codespaceApiBase || localhostApiBase;
+
+function getApiBaseCandidates() {
+  const candidates = [codespaceApiBase, localhostApiBase, relativeApiBase].filter(Boolean);
+  return [...new Set(candidates)];
+}
 
 export function getEndpointUrl(resourceName) {
   const clean = String(resourceName).replace(/^\/+|\/+$/g, '');
   return `${API_BASE_URL}/${clean}/`;
+}
+
+function getEndpointUrlForBase(baseUrl, resourceName) {
+  const clean = String(resourceName).replace(/^\/+|\/+$/g, '');
+  return `${baseUrl}/${clean}/`;
 }
 
 export function normalizeCollectionPayload(payload) {
@@ -40,13 +68,26 @@ export function normalizeCollectionPayload(payload) {
 }
 
 export async function fetchCollection(resourceName) {
-  const url = getEndpointUrl(resourceName);
-  const response = await fetch(url);
+  const urls = getApiBaseCandidates().map((base) =>
+    getEndpointUrlForBase(base, resourceName)
+  );
 
-  if (!response.ok) {
-    throw new Error(`Request failed (${response.status}) for ${url}`);
+  let lastError = null;
+
+  for (const url of urls) {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        lastError = new Error(`Request failed (${response.status}) for ${url}`);
+        continue;
+      }
+
+      const json = await response.json();
+      return normalizeCollectionPayload(json);
+    } catch (error) {
+      lastError = error;
+    }
   }
 
-  const json = await response.json();
-  return normalizeCollectionPayload(json);
+  throw lastError ?? new Error('Failed to fetch data from all API base URLs');
 }
